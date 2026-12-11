@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Linux.do & V2EX 企业微信主题
 // @namespace    https://linux.do/
-// @version      0.8.117
+// @version      0.8.118
 // @description  将 Linux.do、V2EX、掘金与知乎换成企业微信 5.x 桌面端风格；支持浅色/深色/跟随系统，并保留原站交互。
 // @author       Richy
 // @match        *://linux.do/*
@@ -467,6 +467,7 @@
   const RED_ENVELOPE_AUTOCLAIM_KEY = "linuxdo-wecom-redenvelope-autoclaim";
   const RED_ENVELOPE_CACHE_PREFIX = "wecom_redenvelope_";
   const HIDE_CHAT_AVATAR_KEY = "linuxdo-wecom-hide-chat-avatar";
+  const HIDE_CONV_AVATAR_KEY = "linuxdo-wecom-hide-conv-avatar";
   const HIDE_UNUSED_UI_KEY = "linuxdo-wecom-hide-unused-ui";
   const THREAD_VIEW_KEY = "linuxdo-wecom-thread-view";
   const THREAD_VIEW_STYLE_KEY = "linuxdo-wecom-thread-view-style";
@@ -1765,6 +1766,33 @@
     return getRememberedPost(topic.id) || Number(topic.last_read_post_number) || 0;
   }
 
+  let openedTopicIdsCache = null;
+
+  /** 本机打开过的话题 id 集合：阅读进度记录 + 浏览历史。带缓存，写入后需调用 invalidateOpenedTopicIds */
+  function openedTopicIds() {
+    if (openedTopicIdsCache) return openedTopicIdsCache;
+    const ids = new Set();
+    for (const key of Object.keys(readLastReadMap())) ids.add(String(key));
+    for (const item of readTopicHistory()) {
+      if (item?.id != null) ids.add(String(item.id));
+    }
+    openedTopicIdsCache = ids;
+    return ids;
+  }
+
+  function invalidateOpenedTopicIds() {
+    openedTopicIdsCache = null;
+  }
+
+  /** 话题是否标记为已读：本机打开过，或服务端记录了已读进度（跨设备/本地记录被清时兜底） */
+  function isTopicRead(topic) {
+    if (!topic) return false;
+    if (topic.notification_text || topic.notif_type) return false;
+    if (topic.id == null || topic.id === "") return false;
+    if (openedTopicIds().has(String(topic.id))) return true;
+    return Number(topic.last_read_post_number) > 0;
+  }
+
   function readTopicHistory() {
     try {
       const raw = localStorage.getItem(TOPIC_HISTORY_KEY);
@@ -1779,6 +1807,7 @@
     try {
       localStorage.setItem(TOPIC_HISTORY_KEY, JSON.stringify((list || []).slice(0, TOPIC_HISTORY_MAX)));
     } catch { /* ignore */ }
+    invalidateOpenedTopicIds();
   }
 
   function recordTopicHistory(data, posts = []) {
@@ -1839,6 +1868,8 @@
     const filtered = existing.filter((t) => !isSameTopic(t.id, topicId) || (t.platform && t.platform !== item.platform));
     filtered.unshift(item);
     saveTopicHistory(filtered);
+    // 打开即已读：立即把列表里对应行标灰
+    syncListRowReadState(topicId);
   }
 
   function isHomePath(pathname) {
@@ -3508,7 +3539,6 @@
 
     .${ROOT_CLASS}.wecom-notif-open .user-menu .panel-body-bottom,
     .${ROOT_CLASS}.wecom-notif-open .user-menu .panel-bottom,
-    .${ROOT_CLASS}.wecom-notif-open .user-menu .bottom-tabs,
     .${ROOT_CLASS}.wecom-notif-open .user-menu .user-menu-dismiss-container,
     .${ROOT_CLASS}.wecom-notif-open .user-menu .notifications-dismiss-container,
     .${ROOT_CLASS}.wecom-notif-open .user-menu .wecom-notif-sticky-dismiss {
@@ -3535,15 +3565,33 @@
       background: #ffffff !important;
     }
 
+    /* 「个人资料」Tab（.bottom-tabs）跟随其余通知 Tab 之后自然排布，不置底、不吸附 */
+    .${ROOT_CLASS}.wecom-notif-open .user-menu .menu-tabs-container .bottom-tabs,
+    .${ROOT_CLASS}.wecom-notif-open .user-menu .bottom-tabs.tabs-list {
+      position: static !important;
+      top: auto !important;
+      bottom: auto !important;
+      z-index: auto !important;
+      margin-top: 0 !important;
+      padding: 0 !important;
+      width: auto !important;
+      gap: 0 !important;
+      display: flex !important;
+      flex-direction: column !important;
+      align-items: stretch !important;
+      justify-content: flex-start !important;
+      background: transparent !important;
+      border-bottom: none !important;
+      box-shadow: none !important;
+    }
+
     html.wecom-dark .user-menu .panel-body-bottom,
     html.wecom-dark .user-menu .panel-bottom,
-    html.wecom-dark .user-menu .bottom-tabs,
     html.wecom-dark .user-menu .user-menu-dismiss-container,
     html.wecom-dark .user-menu .notifications-dismiss-container,
     html.wecom-dark .user-menu .wecom-notif-sticky-dismiss,
     html.${ROOT_CLASS}.wecom-dark .user-menu .panel-body-bottom,
     html.${ROOT_CLASS}.wecom-dark .user-menu .panel-bottom,
-    html.${ROOT_CLASS}.wecom-dark .user-menu .bottom-tabs,
     html.${ROOT_CLASS}.wecom-dark .user-menu .user-menu-dismiss-container,
     html.${ROOT_CLASS}.wecom-dark .user-menu .notifications-dismiss-container,
     html.${ROOT_CLASS}.wecom-dark .user-menu .wecom-notif-sticky-dismiss {
@@ -4200,12 +4248,11 @@
       font-size: 13px; color: var(--wc-text-3);
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
-    .wecom-conv-badge {
-      position: absolute; right: 12px; bottom: 12px;
-      min-width: 16px; height: 16px; padding: 0 4px;
-      background: var(--wc-danger); color: #fff;
-      font-size: 10px; font-weight: 700; line-height: 16px; text-align: center;
-      border-radius: 8px; flex-shrink: 0;
+    .wecom-conv-dot {
+      position: absolute; right: 14px; bottom: 15px;
+      width: 8px; height: 8px; border-radius: 50%;
+      background: var(--wc-blue, #267EF0);
+      flex-shrink: 0;
     }
     .wecom-list-status {
       padding: 14px; text-align: center;
@@ -6437,7 +6484,6 @@
       padding: 2px 0 6px 0 !important;
       margin: 0 !important;
       border-radius: 0 !important;
-      font-size: 14px !important;
       line-height: 1.55 !important;
       color: var(--wc-text) !important;
       align-self: flex-start !important;
@@ -6658,7 +6704,7 @@
       max-width: 100%;
       box-sizing: border-box;
       padding: 10px;
-      font-size: 14px; line-height: 1.6;
+      line-height: 1.6;
       color: var(--wc-text);
       word-break: break-word;
       overflow-wrap: anywhere;
@@ -6672,8 +6718,6 @@
       background: var(--wc-bubble-me);
       border-radius: 8px;
     }
-    .wecom-msg-bubble p { margin: 0 0 8px; }
-    .wecom-msg-bubble p:last-child { margin-bottom: 0; }
     .wecom-msg-bubble img { max-width: 100%; border-radius: 6px; }
     .wecom-msg-bubble img:not(.emoji):not(.site-icon) { cursor: zoom-in; }
     .wecom-msg-bubble pre {
@@ -6701,7 +6745,6 @@
     html.wecom-chat-font-size-limit .wecom-msg-body h4,
     html.wecom-chat-font-size-limit .wecom-msg-body h5,
     html.wecom-chat-font-size-limit .wecom-msg-body h6 {
-      font-size: 14px !important;
       font-weight: 500 !important;
       line-height: 1.5 !important;
       margin: 10px 0 6px !important;
@@ -7075,6 +7118,11 @@
     }
     html.wecom-hide-chat-avatar:not(.wecom-thread-style-reddit) .wecom-msg {
       gap: 0 !important;
+    }
+
+    /* 允许通过设置隐藏会话列表头像 */
+    html.wecom-hide-conv-avatar .wecom-conv-avatar {
+      display: none !important;
     }
 
     /* 仅收起没有独立功能的企微装饰入口，保留全部可用操作。 */
@@ -9423,13 +9471,11 @@
     .wecom-msg-body:empty + .wecom-msg-images {
       margin-top: 0 !important;
     }
+    /* 段落外边距保持原生，但首/尾元素的外侧边距要收掉，避免把气泡上下撑高 */
     .wecom-msg-body > *:first-child {
       margin-top: 0 !important;
     }
     .wecom-msg-body > *:last-child {
-      margin-bottom: 0 !important;
-    }
-    .wecom-msg-body > p:last-child {
       margin-bottom: 0 !important;
     }
     .wecom-msg-body p:empty,
@@ -12176,7 +12222,6 @@
       position: relative;
       padding: 10px;
       border-radius: 8px !important;
-      font-size: 14px;
       line-height: 1.62;
       box-shadow: none !important;
     }
@@ -13100,6 +13145,20 @@
       white-space: nowrap;
       line-height: 1.3;
     }
+    /* 本机打开过的话题整行降噪：标题变灰、头像去饱和；选中态（蓝底白字）不受影响 */
+    .wecom-conv.is-read:not(.active) .wecom-conv-name {
+      color: var(--wc-text-3);
+      font-weight: 400;
+    }
+    .wecom-conv.is-read:not(.active) .wecom-conv-msg,
+    .wecom-conv.is-read:not(.active) .wecom-conv-time,
+    .wecom-conv.is-read:not(.active) .wecom-conv-tag {
+      opacity: 0.7;
+    }
+    .wecom-conv.is-read:not(.active) .wecom-conv-avatar {
+      filter: grayscale(0.85);
+      opacity: 0.6;
+    }
     .wecom-conv-tag {
       font-size: 10px;
       padding: 1px 4px;
@@ -13202,18 +13261,18 @@
       height: 12px;
       fill: var(--wc-text-3);
     }
-    .wecom-conv-badge {
-      background: #FA5151;
-      color: #FFFFFF;
-      font-size: 9px;
-      font-weight: 700;
-      height: 14px;
-      line-height: 14px;
-      padding: 0 4px;
-      border-radius: 7px;
-      min-width: 14px;
-      text-align: center;
+    .wecom-conv-dot {
+      width: 8px;
+      height: 8px;
+      min-width: 8px;
+      padding: 0;
+      border-radius: 50%;
+      background: #267EF0;
       box-sizing: border-box;
+    }
+    /* 选中态是蓝底，圆点改用白色才看得见 */
+    .wecom-conv.active .wecom-conv-dot {
+      background: #FFFFFF;
     }
 
     /* 3. 右侧主聊天面板 */
@@ -14467,7 +14526,6 @@
       box-sizing: border-box;
       padding: 10px !important;
       border-radius: 8px !important;
-      font-size: 14px !important;
       line-height: 1.55 !important;
       position: relative !important;
       word-break: break-word !important;
@@ -14489,12 +14547,6 @@
     .wecom-msg-me .wecom-msg-bubble::before {
       display: none !important;
       content: none !important;
-    }
-    .wecom-msg-bubble p {
-      margin: 0 0 6px;
-    }
-    .wecom-msg-bubble p:last-child {
-      margin-bottom: 0;
     }
     .wecom-msg-bubble pre {
       background: rgba(0,0,0,0.05);
@@ -15182,14 +15234,12 @@
       color: #8F959E !important;
       font-size: 12px !important;
     }
+    /* 同上：预览区首/尾元素外侧边距收掉，保持预览框上下间距不变 */
     .wecom-compose-preview-body > :first-child {
       margin-top: 0 !important;
     }
     .wecom-compose-preview-body > :last-child {
       margin-bottom: 0 !important;
-    }
-    .wecom-compose-preview-body p {
-      margin: 0 0 8px !important;
     }
     html.wecom-chat-font-size-limit .wecom-compose-preview-body h1,
     html.wecom-chat-font-size-limit .wecom-compose-preview-body h2,
@@ -15197,7 +15247,6 @@
     html.wecom-chat-font-size-limit .wecom-compose-preview-body h4,
     html.wecom-chat-font-size-limit .wecom-compose-preview-body h5,
     html.wecom-chat-font-size-limit .wecom-compose-preview-body h6 {
-      font-size: 14px !important;
       font-weight: 500 !important;
       line-height: 1.5 !important;
       margin: 8px 0 6px !important;
@@ -16868,32 +16917,27 @@
       font-weight: 600;
       white-space: nowrap;
     }
+    /* 楼主徽标：与列表分类标签 .wecom-conv-tag.is-ext 同款绿色 */
     .wecom-msg-op-badge {
       display: inline-flex;
       align-items: center;
+      height: 16px;
       font-size: 10px;
-      line-height: 1.2;
+      line-height: 1.1;
       padding: 1px 4px;
-      border-radius: 3px;
-      background: var(--wc-bg-hover, rgba(0, 0, 0, 0.045));
-      color: var(--wc-text-3, #8F959E);
-      border: none;
-      font-weight: 500;
+      border-radius: 2px;
+      background: #E8F8EE;
+      color: #07C160;
+      border: 1px solid rgba(7, 193, 96, 0.25);
+      font-weight: normal;
       white-space: nowrap;
       flex-shrink: 0;
     }
-    .wecom-msg-me:not(.is-thread-child) .wecom-msg-header > .wecom-msg-op-badge {
-      background: rgba(0, 0, 0, 0.06);
-    }
     html.wecom-dark .wecom-msg-op-badge,
     html.${ROOT_CLASS}.wecom-dark .wecom-msg-op-badge {
-      background: rgba(255, 255, 255, 0.08);
-      color: var(--wc-text-3, #8E95A3);
-      border: none;
-    }
-    html.wecom-dark .wecom-msg-me:not(.is-thread-child) .wecom-msg-header > .wecom-msg-op-badge,
-    html.${ROOT_CLASS}.wecom-dark .wecom-msg-me:not(.is-thread-child) .wecom-msg-header > .wecom-msg-op-badge {
-      background: rgba(255, 255, 255, 0.14);
+      background: rgba(7, 193, 96, 0.18);
+      color: #21C978;
+      border: 1px solid rgba(7, 193, 96, 0.35);
     }
     html.wecom-thread-style-reddit .wecom-msg-header > .wecom-msg-op-badge,
     html.wecom-thread-style-reddit .wecom-reddit-header > .wecom-msg-op-badge {
@@ -17932,6 +17976,19 @@
     }
     html.${ROOT_CLASS}.wecom-dark .wecom-conv-name {
       color: #E6E8EB !important;
+    }
+    html.${ROOT_CLASS}.wecom-dark .wecom-conv.is-read:not(.active) .wecom-conv-name {
+      color: #6F7682 !important;
+      font-weight: 400 !important;
+    }
+    html.${ROOT_CLASS}.wecom-dark .wecom-conv.is-read:not(.active) .wecom-conv-msg,
+    html.${ROOT_CLASS}.wecom-dark .wecom-conv.is-read:not(.active) .wecom-conv-time,
+    html.${ROOT_CLASS}.wecom-dark .wecom-conv.is-read:not(.active) .wecom-conv-tag {
+      opacity: 0.7;
+    }
+    html.${ROOT_CLASS}.wecom-dark .wecom-conv.is-read:not(.active) .wecom-conv-avatar {
+      filter: grayscale(0.85);
+      opacity: 0.6;
     }
     html.${ROOT_CLASS}.wecom-dark .wecom-conv-msg {
       color: #8C99AA !important;
@@ -19890,6 +19947,22 @@
       localStorage.setItem(HIDE_CHAT_AVATAR_KEY, on ? "1" : "0");
     } catch { /* ignore */ }
     document.documentElement.classList.toggle("wecom-hide-chat-avatar", isHideChatAvatar());
+    syncThemeControls();
+  }
+
+  function isHideConvAvatar() {
+    try {
+      return localStorage.getItem(HIDE_CONV_AVATAR_KEY) === "1";
+    } catch {
+      return false;
+    }
+  }
+
+  function setHideConvAvatar(on) {
+    try {
+      localStorage.setItem(HIDE_CONV_AVATAR_KEY, on ? "1" : "0");
+    } catch { /* ignore */ }
+    document.documentElement.classList.toggle("wecom-hide-conv-avatar", isHideConvAvatar());
     syncThemeControls();
   }
 
@@ -25969,6 +26042,18 @@ ${replySectionGuide}
       }
     }
 
+    const hideConvAvatarBtn = menu.querySelector(".wecom-menu-toggle-hide-conv-avatar");
+    if (hideConvAvatarBtn) {
+      const on = isHideConvAvatar();
+      hideConvAvatarBtn.classList.remove("is-active");
+      hideConvAvatarBtn.setAttribute("aria-checked", on ? "true" : "false");
+      const badge = hideConvAvatarBtn.querySelector(".wecom-menu-state-badge");
+      if (badge) {
+        badge.textContent = on ? "已开启" : "已关闭";
+        badge.className = `wecom-menu-state-badge ${on ? "is-on" : "is-off"}`;
+      }
+    }
+
     const hideUnusedUiBtn = menu.querySelector(".wecom-menu-toggle-hide-unused-ui");
     if (hideUnusedUiBtn) {
       const on = isHideUnusedUi();
@@ -26249,6 +26334,8 @@ ${replySectionGuide}
       `${ICONS.disguise}<span class="wecom-menu-label">百家姓/九宫格头像</span><span class="wecom-menu-state-badge is-off">已关闭</span></button>` +
       `<button type="button" role="menuitemcheckbox" class="wecom-menu-toggle-hide-chat-avatar" aria-checked="false">` +
       `${ICONS.userOff}<span class="wecom-menu-label">隐藏对话详情头像 (Alt+H)</span><span class="wecom-menu-state-badge is-off">已关闭</span></button>` +
+      `<button type="button" role="menuitemcheckbox" class="wecom-menu-toggle-hide-conv-avatar" aria-checked="false">` +
+      `${ICONS.userOff}<span class="wecom-menu-label">隐藏会话列表头像</span><span class="wecom-menu-state-badge is-off">已关闭</span></button>` +
       `<button type="button" role="menuitemcheckbox" class="wecom-menu-toggle-hide-unused-ui" aria-checked="false">` +
       `${ICONS.circleOff}<span class="wecom-menu-label">隐藏无用图标和按钮</span><span class="wecom-menu-state-badge is-off">已关闭</span></button>` +
       `<div class="wecom-theme-menu-title wecom-theme-menu-divider">消息功能</div>` +
@@ -26382,6 +26469,13 @@ ${replySectionGuide}
         event.preventDefault();
         event.stopPropagation();
         toggleHideChatAvatarByShortcut({ toast: false });
+        return;
+      }
+      const hideConvAvatarBtn = event.target.closest(".wecom-menu-toggle-hide-conv-avatar");
+      if (hideConvAvatarBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        setHideConvAvatar(!isHideConvAvatar());
         return;
       }
       const hideUnusedUiBtn = event.target.closest(".wecom-menu-toggle-hide-unused-ui");
@@ -26594,7 +26688,7 @@ ${replySectionGuide}
 
   // 保留 @grant none，避免把依赖 window.require / Discourse 的桥接迁入沙箱。
   // 发布时用 scripts/release.py 同步此版本、头部、meta.js 和 README。
-  const SCRIPT_VERSION = "0.8.117";
+  const SCRIPT_VERSION = "0.8.118";
   const SCRIPT_REPOSITORY_URL = "https://github.com/samsamsue/wecom_v2linuxdo";
   const SCRIPT_UPDATE_URL = "https://raw.githubusercontent.com/samsamsue/wecom_v2linuxdo/main/linuxdo-wecom.meta.js";
   const SCRIPT_DOWNLOAD_URL = "https://raw.githubusercontent.com/samsamsue/wecom_v2linuxdo/main/linuxdo-wecom.user.js";
@@ -38594,10 +38688,10 @@ ${replySectionGuide}
         e.preventDefault();
         e.stopPropagation();
         try { conv.blur(); } catch { /* ignore */ }
-        // 消除被点击会话自身角标
-        const convBadge = conv.querySelector(".wecom-conv-badge");
-        if (convBadge) {
-          convBadge.remove();
+        // 消除被点击会话自身的未读标记
+        const convMark = conv.querySelector(".wecom-conv-dot");
+        if (convMark) {
+          convMark.remove();
         }
         // 如果是通知列表项或带有通知特征，消除头像通知角标（忽略普通话题为记忆阅读进度附加的 targetFloor / targetAnchor）
         const isNotifItem = (
@@ -38609,7 +38703,7 @@ ${replySectionGuide}
         );
         if (isNotifItem) {
           clearNotificationBadge();
-        } else if (convBadge) {
+        } else if (convMark) {
           decrementNotificationBadge();
         }
         const rawTopicId = conv.dataset.topicId || topicIdFromPath(href);
@@ -39043,13 +39137,11 @@ ${replySectionGuide}
     const cat = categoryById(topic.category_id);
     if (!cat) return "";
     const name = cat.name || "";
-    const isExt = /外|ext|资源|闲聊|搞七/i.test(name);
-    if (!isExt) return "";
+    if (!name) return "";
     return `<span class="wecom-conv-tag is-ext">@${escapeHtml(name)}</span>`;
   }
 
   function convRowHtml(topic, usersById) {
-    const unread = topic.unread > 0 ? topic.unread : (topic.new_posts > 0 ? topic.new_posts : 0);
     const replyCount = Math.max(0, (topic.posts_count || 1) - 1);
     const isNotif = Boolean(
       topic.notification_text ||
@@ -39088,6 +39180,9 @@ ${replySectionGuide}
       tag = convCategoryTag(topic);
     }
     const isPinned = !!(topic.pinned || topic.pinned_globally);
+    const isRead = !isNotif && isTopicRead(topic);
+    // 服务端 unseen：从未读进过该话题（已标灰的不再重复提示）
+    const isUnseen = !isNotif && !isRead && topic.unseen === true;
     let targetFloor = topic.target_floor;
     let targetReplyId = topic.target_reply_id;
     let targetAnchor = topic.target_anchor;
@@ -39119,7 +39214,7 @@ ${replySectionGuide}
     const viewsCount = Number(topic.views || topic.visit_count || topic.view_count || 0);
     const replyCountVal = Number(topic.reply_count ?? (topic.posts_count ? Math.max(0, topic.posts_count - 1) : 0));
     return `
-      <a class="wecom-conv${isPinned ? " is-pinned" : ""}${isNotif ? " is-notif" : ""}" href="${escapeHtml(topicHref(topic))}" data-topic-id="${topic.id}" data-real-title="${escapeHtml(realTitle)}" data-views="${viewsCount}" data-replies="${replyCountVal}" ${targetAttrs} title="${escapeHtml(String(topic.title || title || ""))}">
+      <a class="wecom-conv${isPinned ? " is-pinned" : ""}${isNotif ? " is-notif" : ""}${isRead ? " is-read" : ""}" href="${escapeHtml(topicHref(topic))}" data-topic-id="${topic.id}" data-real-title="${escapeHtml(realTitle)}" data-views="${viewsCount}" data-replies="${replyCountVal}" ${targetAttrs} title="${escapeHtml(String(topic.title || title || ""))}">
         ${convAvatarHtml(topic, usersById)}
         <span class="wecom-conv-info">
           <span class="wecom-conv-top">
@@ -39133,7 +39228,7 @@ ${replySectionGuide}
             <span class="wecom-conv-msg${isNotif ? " is-notif-msg" : ""}">${msgHtml}</span>
             <span class="wecom-conv-icons">
               ${isPinned ? `<span class="wecom-conv-pin" title="置顶">${ICONS.pin}</span>` : ""}
-              ${unread ? `<span class="wecom-conv-badge">${unread > 99 ? "99+" : unread}</span>` : ""}
+              ${isUnseen ? `<span class="wecom-conv-dot" title="未看过"></span>` : ""}
             </span>
           </span>
         </span>
@@ -50992,14 +51087,31 @@ ${replySectionGuide}
     try {
       localStorage.setItem(LAST_READ_KEY, JSON.stringify(map));
     } catch { /* ignore quota */ }
+    invalidateOpenedTopicIds();
     const topic = listState.topics.find((item) => (useStringId ? String(item?.id || "") === id : Number(item.id) === id));
     if (topic) topic.last_read_post_number = n;
     syncTopicLastReadHref(id, n);
   }
 
+  /** 按「本机打开过 / 服务端已读进度」刷新单个会话行的已读标记 */
+  function applyRowReadState(row) {
+    if (!row || row.classList.contains("is-notif")) return;
+    if (listState.listMode === "history") return;
+    const topic = (listState.topics || []).find((item) => isSameTopic(item?.id, row.dataset.topicId));
+    if (!topic) return;
+    const read = isTopicRead(topic);
+    row.classList.toggle("is-read", read);
+    if (read) row.querySelector(".wecom-conv-dot")?.remove();
+  }
+
+  function syncListRowReadState(topicId) {
+    applyRowReadState(document.querySelector(`.wecom-conv[data-topic-id="${topicId}"]:not(.is-notif)`));
+  }
+
   function syncTopicLastReadHref(topicId, postNumber) {
     const row = document.querySelector(`.wecom-conv[data-topic-id="${topicId}"]:not(.is-notif)`);
     if (!row) return;
+    applyRowReadState(row);
     if (IS_JUEJIN) {
       const tidStr = String(topicId || "").trim();
       if (!tidStr || tidStr === "juejin_notification_entry" || tidStr.startsWith("notif_")) return;
@@ -55239,6 +55351,7 @@ ${replySectionGuide}
     document.documentElement.classList.toggle("wecom-nav2-open", isNav2Open());
     document.documentElement.classList.toggle("wecom-hide-boost", !isBoostEnabled());
     document.documentElement.classList.toggle("wecom-hide-chat-avatar", isHideChatAvatar());
+    document.documentElement.classList.toggle("wecom-hide-conv-avatar", isHideConvAvatar());
     document.documentElement.classList.toggle("wecom-hide-unused-ui", isHideUnusedUi());
     document.documentElement.classList.toggle("wecom-chat-font-size-limit", isChatFontSizeLimitEnabled());
     document.documentElement.classList.toggle("wecom-thread-view", isThreadViewEnabled());
@@ -55963,6 +56076,7 @@ ${replySectionGuide}
       document.documentElement.classList.add(ROOT_CLASS);
       document.documentElement.classList.toggle("wecom-hide-boost", !isBoostEnabled());
       document.documentElement.classList.toggle("wecom-hide-chat-avatar", isHideChatAvatar());
+      document.documentElement.classList.toggle("wecom-hide-conv-avatar", isHideConvAvatar());
       document.documentElement.classList.toggle("wecom-hide-unused-ui", isHideUnusedUi());
       document.documentElement.classList.toggle("wecom-chat-font-size-limit", isChatFontSizeLimitEnabled());
       document.documentElement.classList.toggle("wecom-thread-view", isThreadViewEnabled());
